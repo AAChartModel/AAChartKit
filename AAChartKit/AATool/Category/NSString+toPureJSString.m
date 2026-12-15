@@ -36,15 +36,8 @@
 
 - (NSString *)aa_toPureJSString {
     //https://stackoverflow.com/questions/34334232/why-does-function-not-work-but-function-does-chrome-devtools-node
-    NSString *pureJSStr = [NSString stringWithFormat:@"(%@)",self];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"'" withString:@"\""];
+    NSString *pureJSStr = [NSString stringWithFormat:@"(%@)", self];
     pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\0" withString:@""];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\n" withString:@""];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\r" withString:@"\\r"];
-    pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\f" withString:@"\\f"];
     pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
     pureJSStr = [pureJSStr stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
     return pureJSStr;

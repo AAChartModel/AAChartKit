@@ -183,8 +183,8 @@ WKScriptMessageHandler
     }
     
     NSString *seriesJsonStr = [AAJsonConverter pureJsonStringWithJsonObject:seriesDicArr];
-    NSString *jsStr = [NSString stringWithFormat:@"onlyRefreshTheChartDataWithSeries('%@','%d')",
-                       seriesJsonStr,
+    NSString *jsStr = [NSString stringWithFormat:@"onlyRefreshTheChartDataWithSeries(%@,'%d')",
+                       [self jsStringLiteralWithString:seriesJsonStr],
                        animation];
     [self safeEvaluateJavaScriptString:jsStr];
 }
@@ -215,8 +215,8 @@ WKScriptMessageHandler
     }
     
     NSString *optionsStr = [AAJsonConverter pureOptionsJsonStringWithOptionsInstance:finalOptionsDic];
-    NSString *jsStr = [NSString stringWithFormat:@"updateChart('%@','%d')",
-                       optionsStr,
+    NSString *jsStr = [NSString stringWithFormat:@"updateChart(%@,'%d')",
+                       [self jsStringLiteralWithString:optionsStr],
                        redraw];
     [self safeEvaluateJavaScriptString:jsStr];
 }
@@ -253,9 +253,9 @@ WKScriptMessageHandler
         optionsStr = [AAJsonConverter pureJsonStringWithJsonObject:dic];
     }
     
-    NSString *jsStr = [NSString stringWithFormat:@"addPointToChartSeries('%tu','%@','%d','%d','%d')",
+    NSString *jsStr = [NSString stringWithFormat:@"addPointToChartSeries('%tu',%@,'%d','%d','%d')",
                        elementIndex,
-                       optionsStr,
+                       [self jsStringLiteralWithString:optionsStr],
                        redraw,
                        shift,
                        animation];
@@ -282,8 +282,8 @@ WKScriptMessageHandler
 - (void)aa_addElementToChartSeriesWithElement:(AASeriesElement *)element {
     NSDictionary * elementDic = [AAJsonConverter dictionaryWithObjectInstance:element];
     NSString *elementStr = [AAJsonConverter pureJsonStringWithJsonObject:elementDic];
-    NSString *jsStr = [NSString stringWithFormat:@"addElementToChartSeriesWithElement('%@')",
-                       elementStr];
+    NSString *jsStr = [NSString stringWithFormat:@"addElementToChartSeriesWithElement(%@)",
+                       [self jsStringLiteralWithString:elementStr]];
     [self safeEvaluateJavaScriptString:jsStr];
 }
 
@@ -307,14 +307,24 @@ WKScriptMessageHandler
 }
 
 - (void)aa_evaluateJavaScriptStringFunction:(NSString *)JavaScriptString {
-    NSString *pureJSFuncStr = [JavaScriptString aa_toPureJSString];
+    if (JavaScriptString.length == 0) {
+        return;
+    }
+    NSString *trimmed = [JavaScriptString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        return;
+    }
+    // Compatible with @AAJSFunc((...)) which wraps the code in an outer pair of parentheses.
+    // Avoid stripping an IIFE such as "(function(){...})()".
+    if (trimmed.length >= 2 &&
+        [trimmed hasPrefix:@"("] &&
+        [trimmed hasSuffix:@")"] &&
+        ![trimmed hasSuffix:@")()"]) {
+        trimmed = [trimmed substringWithRange:NSMakeRange(1, trimmed.length - 2)];
+    }
     
-    //remove the useless punctuation: the first "((" and the end "))"
-    NSRange range = NSMakeRange(2, pureJSFuncStr.length - 4);
-    pureJSFuncStr = [pureJSFuncStr substringWithRange:range];
-    
-    NSString *jsFunctionNameStr = [NSString stringWithFormat:@"evaluateTheJavaScriptStringFunction('%@')",
-                                   pureJSFuncStr];
+    NSString *jsFunctionNameStr = [NSString stringWithFormat:@"evaluateTheJavaScriptStringFunction(%@)",
+                                   [self jsStringLiteralWithString:trimmed]];
     [self safeEvaluateJavaScriptString:jsFunctionNameStr];
 }
 
@@ -323,15 +333,16 @@ WKScriptMessageHandler
 }
 
 - (void)aa_updateXAxisCategories:(NSArray *)categories redraw:(BOOL)redraw {
-    NSString *originalJsArrStr = @"";
-    for (NSString *category in categories) {
-        originalJsArrStr = [originalJsArrStr stringByAppendingFormat:@"'%@',",category];
+    NSString *finalJSArrStr = [AAJsonConverter pureJsonStringWithJsonObject:categories ?: @[]];
+    if (![finalJSArrStr hasPrefix:@"["]) {
+        finalJSArrStr = @"[]";
     }
-    NSString *finalJSArrStr = [NSString stringWithFormat:@"[%@]",originalJsArrStr];
+    finalJSArrStr = [finalJSArrStr stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
+    finalJSArrStr = [finalJSArrStr stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
     
-    NSString *jsFunctionStr = [NSString stringWithFormat:@"aaGlobalChart.xAxis[0].setCategories(%@,%d)",
-                              finalJSArrStr,
-                              redraw];
+    NSString *jsFunctionStr = [NSString stringWithFormat:@"aaGlobalChart.xAxis[0].setCategories(%@,%@)",
+                               finalJSArrStr,
+                               redraw ? @"true" : @"false"];
     [self safeEvaluateJavaScriptString:jsFunctionStr];
 }
 
@@ -376,10 +387,10 @@ WKScriptMessageHandler
                              height:(CGFloat)height
                           animation:(AAAnimation *)animation {
     NSString *animationJsonStr = [AAJsonConverter pureOptionsJsonStringWithOptionsInstance:animation];
-    NSString *jsFuntionStr = [NSString stringWithFormat:@"changeChartSize('%f','%f','%@')",
+    NSString *jsFuntionStr = [NSString stringWithFormat:@"changeChartSize('%f','%f',%@)",
                               width,
                               height,
-                              animationJsonStr];
+                              [self jsStringLiteralWithString:animationJsonStr]];
     [self safeEvaluateJavaScriptString:jsFuntionStr];
 }
 
@@ -538,10 +549,10 @@ WKScriptMessageHandler
         _beforeDrawChartJavaScript = nil;
     }
 
-    NSString *jsStr = [NSString stringWithFormat:@"loadTheHighChartView('%@','%f','%f')",
-                       _optionJson,
+    NSString *jsStr = [NSString stringWithFormat:@"loadTheHighChartView(%@,'%f','%f')",
+                       [self jsStringLiteralWithString:_optionJson],
                        self.contentWidth,
-                       self.contentHeight ];
+                       self.contentHeight];
     [self safeEvaluateJavaScriptString:jsStr];
     
     if (_afterDrawChartJavaScript) {
@@ -595,6 +606,24 @@ WKScriptMessageHandler
     return eventMessageModel;
 }
 
+
+- (NSString *)jsStringLiteralWithString:(NSString *)string {
+    NSString *safeString = string ?: @"";
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[safeString]
+                                                   options:kNilOptions
+                                                     error:nil];
+    if (!data) {
+        return @"\"\"";
+    }
+    NSString *jsonArrayString = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (jsonArrayString.length < 2) {
+        return @"\"\"";
+    }
+    NSString *literal = [jsonArrayString substringWithRange:NSMakeRange(1, jsonArrayString.length - 2)];
+    literal = [literal stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
+    literal = [literal stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
+    return literal;
+}
 
 - (void)safeEvaluateJavaScriptString:(NSString *)functionNameStr {
     if (!_optionJson) {

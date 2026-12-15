@@ -31,7 +31,43 @@
  */
 
 #import <XCTest/XCTest.h>
+#import <JavaScriptCore/JavaScriptCore.h>
 #import "BasicChartComposer.h"
+#import "AAChartView.h"
+#import "AAJsonConverter.h"
+
+@interface AATestCapturingChartView : AAChartView
+@property (nonatomic, strong) NSMutableArray<NSString *> *capturedJavaScripts;
+- (void)aa_markLoadedForTesting;
+@end
+
+@interface AAChartView (TestingPrivate)
+- (void)drawChart;
+@end
+
+@implementation AATestCapturingChartView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _capturedJavaScripts = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)aa_markLoadedForTesting {
+    // aa_drawChartWithOptions: sets _optionJson and triggers loadRequest;
+    // aa_refreshChartWithOptions: sets _optionJson and calls drawChart synchronously.
+}
+
+- (void)evaluateJavaScript:(NSString *)javaScriptString completionHandler:(void (^)(id, NSError *))completionHandler {
+    [self.capturedJavaScripts addObject:javaScriptString ?: @""];
+    if (completionHandler) {
+        completionHandler(nil, nil);
+    }
+}
+
+@end
 
 @interface AAChartKitTests : XCTestCase
 
@@ -136,6 +172,96 @@
     }
 
     return NO;
+}
+
+- (void)testToPureJSStringPreservesQuotesBackslashesAndNewlinesWithoutDoubleEscaping {
+    NSString *jsFunc = @"function () { return 'Alice\\'s \"chart\"\\n' + 1; }";
+    NSString *pureJS = [jsFunc aa_toPureJSString];
+
+    XCTAssertTrue([pureJS hasPrefix:@"("]);
+    XCTAssertTrue([pureJS hasSuffix:@")"]);
+
+    JSContext *context = [[JSContext alloc] init];
+    JSValue *fn = [context evaluateScript:pureJS];
+    XCTAssertNil(context.exception);
+    JSValue *result = [fn callWithArguments:@[]];
+    XCTAssertNil(context.exception);
+    XCTAssertEqualObjects([result toString], @"Alice's \"chart\"\n1");
+}
+
+- (void)testDrawAndUpdateWithSingleQuotesBackslashesAndNewlinesProduceValidJS {
+    AATestCapturingChartView *chartView = [[AATestCapturingChartView alloc] initWithFrame:CGRectMake(0, 0, 320, 240)];
+    AAOptions *options = AAOptions.new
+        .titleSet(AATitle.new.textSet(@"Alice's \"Special\" \\ Chart\nLine2"))
+        .xAxisSet(AAXAxis.new.categoriesSet(@[@"Jan'1", @"Feb\"2", @"Mar\\3"]))
+        .tooltipSet(AATooltip.new.formatterSet(@AAJSFunc(function () { return 'tip: ' + this.y; })))
+        .seriesSet(@[
+            AASeriesElement.new
+                .nameSet(@"O'Reilly")
+                .dataSet(@[@1, @2, @3])
+        ]);
+
+    [chartView aa_refreshChartWithOptions:options];
+    XCTAssertEqual(chartView.capturedJavaScripts.count, 1);
+
+    JSContext *context = [[JSContext alloc] init];
+    [context evaluateScript:
+     @"var capturedOptions = null;"
+     @"function loadTheHighChartView(sender, w, h) {"
+     @"  capturedOptions = JSON.parse(sender, function(k, v) {"
+     @"    if (typeof v === 'string' && v.indexOf('function') !== -1) { return eval(v); }"
+     @"    return v;"
+     @"  });"
+     @"}"];
+    [context evaluateScript:chartView.capturedJavaScripts.firstObject];
+    XCTAssertNil(context.exception, @"JS threw exception: %@", context.exception);
+
+    JSValue *parsed = context[@"capturedOptions"];
+    XCTAssertEqualObjects([parsed[@"title"][@"text"] toString], @"Alice's \"Special\" \\ Chart\nLine2");
+    XCTAssertEqualObjects([parsed[@"series"][0][@"name"] toString], @"O'Reilly");
+    XCTAssertEqualObjects([parsed[@"xAxis"][@"categories"][0] toString], @"Jan'1");
+    XCTAssertTrue([[parsed[@"tooltip"][@"formatter"] toString] containsString:@"function"]);
+
+    // Test aa_updateXAxisCategories:redraw: with quotes and backslashes
+    [chartView.capturedJavaScripts removeAllObjects];
+    [chartView aa_updateXAxisCategories:@[@"A's", @"B\\C", @"D\nE"] redraw:YES];
+    XCTAssertEqual(chartView.capturedJavaScripts.count, 1);
+
+    [context evaluateScript:
+     @"var updatedCats = null, updatedRedraw = null;"
+     @"var aaGlobalChart = { xAxis: [{ setCategories: function(c, r) { updatedCats = c; updatedRedraw = r; } }] };"];
+    [context evaluateScript:chartView.capturedJavaScripts.firstObject];
+    XCTAssertNil(context.exception, @"setCategories JS threw exception: %@", context.exception);
+    XCTAssertEqualObjects([context[@"updatedCats"][0] toString], @"A's");
+    XCTAssertEqualObjects([context[@"updatedCats"][1] toString], @"B\\C");
+    XCTAssertEqualObjects([context[@"updatedCats"][2] toString], @"D\nE");
+    XCTAssertTrue([context[@"updatedRedraw"] toBool]);
+}
+
+- (void)testEvaluateJavaScriptStringFunctionHandlesShortEmptyAndQuotedStringsSafely {
+    AATestCapturingChartView *chartView = [[AATestCapturingChartView alloc] initWithFrame:CGRectMake(0, 0, 320, 240)];
+    [chartView aa_refreshChartWithOptions:AAOptions.new.titleSet(AATitle.new.textSet(@"Init"))];
+    [chartView.capturedJavaScripts removeAllObjects];
+
+    // Empty / whitespace / short strings must not crash with NSRangeException
+    XCTAssertNoThrow([chartView aa_evaluateJavaScriptStringFunction:@""]);
+    XCTAssertNoThrow([chartView aa_evaluateJavaScriptStringFunction:@"   "]);
+    XCTAssertNoThrow([chartView aa_evaluateJavaScriptStringFunction:@"1"]);
+    XCTAssertNoThrow([chartView aa_evaluateJavaScriptStringFunction:@"()"]);
+    XCTAssertEqual(chartView.capturedJavaScripts.count, 2); // "1" and "()"
+
+    [chartView.capturedJavaScripts removeAllObjects];
+
+    // Macro-style wrapped function + single quotes inside body
+    NSString *wrappedFunc = @"(function buildMsg() { return \"Alice's\" + ' chart'; } globalThis_msg = buildMsg();)";
+    [chartView aa_evaluateJavaScriptStringFunction:wrappedFunc];
+    XCTAssertEqual(chartView.capturedJavaScripts.count, 1);
+
+    JSContext *context = [[JSContext alloc] init];
+    [context evaluateScript:@"var globalThis_msg = ''; function evaluateTheJavaScriptStringFunction(s) { eval(s); }"];
+    [context evaluateScript:chartView.capturedJavaScripts.firstObject];
+    XCTAssertNil(context.exception, @"eval JS threw exception: %@", context.exception);
+    XCTAssertEqualObjects([context[@"globalThis_msg"] toString], @"Alice's chart");
 }
 
 @end
