@@ -100,6 +100,7 @@ WKScriptMessageHandler
 }
 
 @property (nonatomic, strong) AAWeakProxy *weakProxy;
+@property (nonatomic, strong) id<NSObject> orientationObserver;
 
 @end
 
@@ -183,8 +184,8 @@ WKScriptMessageHandler
     }
     
     NSString *seriesJsonStr = [AAJsonConverter pureJsonStringWithJsonObject:seriesDicArr];
-    NSString *jsStr = [NSString stringWithFormat:@"onlyRefreshTheChartDataWithSeries('%@','%d')",
-                       seriesJsonStr,
+    NSString *jsStr = [NSString stringWithFormat:@"onlyRefreshTheChartDataWithSeries(%@,'%d')",
+                       [self jsStringLiteralWithString:seriesJsonStr],
                        animation];
     [self safeEvaluateJavaScriptString:jsStr];
 }
@@ -215,8 +216,8 @@ WKScriptMessageHandler
     }
     
     NSString *optionsStr = [AAJsonConverter pureOptionsJsonStringWithOptionsInstance:finalOptionsDic];
-    NSString *jsStr = [NSString stringWithFormat:@"updateChart('%@','%d')",
-                       optionsStr,
+    NSString *jsStr = [NSString stringWithFormat:@"updateChart(%@,'%d')",
+                       [self jsStringLiteralWithString:optionsStr],
                        redraw];
     [self safeEvaluateJavaScriptString:jsStr];
 }
@@ -253,9 +254,9 @@ WKScriptMessageHandler
         optionsStr = [AAJsonConverter pureJsonStringWithJsonObject:dic];
     }
     
-    NSString *jsStr = [NSString stringWithFormat:@"addPointToChartSeries('%tu','%@','%d','%d','%d')",
+    NSString *jsStr = [NSString stringWithFormat:@"addPointToChartSeries('%tu',%@,'%d','%d','%d')",
                        elementIndex,
-                       optionsStr,
+                       [self jsStringLiteralWithString:optionsStr],
                        redraw,
                        shift,
                        animation];
@@ -282,8 +283,8 @@ WKScriptMessageHandler
 - (void)aa_addElementToChartSeriesWithElement:(AASeriesElement *)element {
     NSDictionary * elementDic = [AAJsonConverter dictionaryWithObjectInstance:element];
     NSString *elementStr = [AAJsonConverter pureJsonStringWithJsonObject:elementDic];
-    NSString *jsStr = [NSString stringWithFormat:@"addElementToChartSeriesWithElement('%@')",
-                       elementStr];
+    NSString *jsStr = [NSString stringWithFormat:@"addElementToChartSeriesWithElement(%@)",
+                       [self jsStringLiteralWithString:elementStr]];
     [self safeEvaluateJavaScriptString:jsStr];
 }
 
@@ -307,14 +308,24 @@ WKScriptMessageHandler
 }
 
 - (void)aa_evaluateJavaScriptStringFunction:(NSString *)JavaScriptString {
-    NSString *pureJSFuncStr = [JavaScriptString aa_toPureJSString];
+    if (JavaScriptString.length == 0) {
+        return;
+    }
+    NSString *trimmed = [JavaScriptString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        return;
+    }
+    // Compatible with @AAJSFunc((...)) which wraps the code in an outer pair of parentheses.
+    // Avoid stripping an IIFE such as "(function(){...})()".
+    if (trimmed.length >= 2 &&
+        [trimmed hasPrefix:@"("] &&
+        [trimmed hasSuffix:@")"] &&
+        ![trimmed hasSuffix:@")()"]) {
+        trimmed = [trimmed substringWithRange:NSMakeRange(1, trimmed.length - 2)];
+    }
     
-    //remove the useless punctuation: the first "((" and the end "))"
-    NSRange range = NSMakeRange(2, pureJSFuncStr.length - 4);
-    pureJSFuncStr = [pureJSFuncStr substringWithRange:range];
-    
-    NSString *jsFunctionNameStr = [NSString stringWithFormat:@"evaluateTheJavaScriptStringFunction('%@')",
-                                   pureJSFuncStr];
+    NSString *jsFunctionNameStr = [NSString stringWithFormat:@"evaluateTheJavaScriptStringFunction(%@)",
+                                   [self jsStringLiteralWithString:trimmed]];
     [self safeEvaluateJavaScriptString:jsFunctionNameStr];
 }
 
@@ -323,15 +334,16 @@ WKScriptMessageHandler
 }
 
 - (void)aa_updateXAxisCategories:(NSArray *)categories redraw:(BOOL)redraw {
-    NSString *originalJsArrStr = @"";
-    for (NSString *category in categories) {
-        originalJsArrStr = [originalJsArrStr stringByAppendingFormat:@"'%@',",category];
+    NSString *finalJSArrStr = [AAJsonConverter pureJsonStringWithJsonObject:categories ?: @[]];
+    if (![finalJSArrStr hasPrefix:@"["]) {
+        finalJSArrStr = @"[]";
     }
-    NSString *finalJSArrStr = [NSString stringWithFormat:@"[%@]",originalJsArrStr];
+    finalJSArrStr = [finalJSArrStr stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
+    finalJSArrStr = [finalJSArrStr stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
     
-    NSString *jsFunctionStr = [NSString stringWithFormat:@"aaGlobalChart.xAxis[0].setCategories(%@,%d)",
-                              finalJSArrStr,
-                              redraw];
+    NSString *jsFunctionStr = [NSString stringWithFormat:@"aaGlobalChart.xAxis[0].setCategories(%@,%@)",
+                               finalJSArrStr,
+                               redraw ? @"true" : @"false"];
     [self safeEvaluateJavaScriptString:jsFunctionStr];
 }
 
@@ -353,11 +365,15 @@ WKScriptMessageHandler
 
 
 - (void)aa_adaptiveScreenRotationWithAnimation:(AAAnimation *)animation {
+    if (self.orientationObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self.orientationObserver];
+        self.orientationObserver = nil;
+    }
     __weak __typeof__(self) weakSelf = self;
-    [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
-                                                      object:nil
-                                                       queue:nil
-                                                  usingBlock:^(NSNotification * _Nonnull note) {
+    self.orientationObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
+                                                                                 object:nil
+                                                                                  queue:nil
+                                                                             usingBlock:^(NSNotification * _Nonnull note) {
         //Delay execution by 0.01 seconds to prevent incorrect screen width and height obtained when the screen is rotated
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.01 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [weakSelf handleDeviceOrientationChangeEventWithAnimation:animation];
@@ -376,10 +392,10 @@ WKScriptMessageHandler
                              height:(CGFloat)height
                           animation:(AAAnimation *)animation {
     NSString *animationJsonStr = [AAJsonConverter pureOptionsJsonStringWithOptionsInstance:animation];
-    NSString *jsFuntionStr = [NSString stringWithFormat:@"changeChartSize('%f','%f','%@')",
+    NSString *jsFuntionStr = [NSString stringWithFormat:@"changeChartSize('%f','%f',%@)",
                               width,
                               height,
-                              animationJsonStr];
+                              [self jsStringLiteralWithString:animationJsonStr]];
     [self safeEvaluateJavaScriptString:jsFuntionStr];
 }
 
@@ -538,10 +554,10 @@ WKScriptMessageHandler
         _beforeDrawChartJavaScript = nil;
     }
 
-    NSString *jsStr = [NSString stringWithFormat:@"loadTheHighChartView('%@','%f','%f')",
-                       _optionJson,
+    NSString *jsStr = [NSString stringWithFormat:@"loadTheHighChartView(%@,'%f','%f')",
+                       [self jsStringLiteralWithString:_optionJson],
                        self.contentWidth,
-                       self.contentHeight ];
+                       self.contentHeight];
     [self safeEvaluateJavaScriptString:jsStr];
     
     if (_afterDrawChartJavaScript) {
@@ -559,42 +575,75 @@ WKScriptMessageHandler
 - (void)userContentController:(WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message {
     if ([message.name isEqualToString:kUserContentMessageNameClick]) {
-        AAClickEventMessageModel *eventMessageModel = (id)[self eventMessageModelWithMessageBody:message.body];
-       if (self.clickEventBlock) {
-           self.clickEventBlock(self, eventMessageModel);
-           return;
-       }
-       
-       [self.delegate aaChartView:self clickEventWithMessage:eventMessageModel];
-   } else if ([message.name isEqualToString:kUserContentMessageNameMouseOver]) {
-        AAMoveOverEventMessageModel *eventMessageModel = (id)[self eventMessageModelWithMessageBody:message.body];
+        AAClickEventMessageModel *eventMessageModel = [self eventMessageModelWithClass:[AAClickEventMessageModel class]
+                                                                           messageBody:message.body];
+        if (self.clickEventBlock) {
+            self.clickEventBlock(self, eventMessageModel);
+            return;
+        }
+        
+        if ([self.delegate respondsToSelector:@selector(aaChartView:clickEventWithMessage:)]) {
+            [self.delegate aaChartView:self clickEventWithMessage:eventMessageModel];
+        }
+    } else if ([message.name isEqualToString:kUserContentMessageNameMouseOver]) {
+        AAMoveOverEventMessageModel *eventMessageModel = [self eventMessageModelWithClass:[AAMoveOverEventMessageModel class]
+                                                                              messageBody:message.body];
         if (self.moveOverEventBlock) {
             self.moveOverEventBlock(self, eventMessageModel);
             return;
         }
         
-        [self.delegate aaChartView:self moveOverEventWithMessage:eventMessageModel];
+        if ([self.delegate respondsToSelector:@selector(aaChartView:moveOverEventWithMessage:)]) {
+            [self.delegate aaChartView:self moveOverEventWithMessage:eventMessageModel];
+        }
     } else if ([message.name isEqualToString:kUserContentMessageNameCustomEvent]) {
         if (self.didReceiveScriptMessageBlock) {
             self.didReceiveScriptMessageBlock(self, message);
             return;
         }
         
-        [self.delegate aaChartView:self didReceiveScriptMessage:message];
+        if ([self.delegate respondsToSelector:@selector(aaChartView:didReceiveScriptMessage:)]) {
+            [self.delegate aaChartView:self didReceiveScriptMessage:message];
+        }
     }
 }
 
-- (AAEventMessageModel *)eventMessageModelWithMessageBody:(id)messageBody {
-    AAMoveOverEventMessageModel *eventMessageModel = AAMoveOverEventMessageModel.new;
-    eventMessageModel.name = messageBody[@"name"];
-    eventMessageModel.x = messageBody[@"x"];
-    eventMessageModel.y = messageBody[@"y"];
-    eventMessageModel.category = messageBody[@"category"];
-    eventMessageModel.offset = messageBody[@"offset"];
-    eventMessageModel.index = [messageBody[@"index"] unsignedIntegerValue];
+- (__kindof AAEventMessageModel *)eventMessageModelWithClass:(Class)modelClass messageBody:(id)messageBody {
+    AAEventMessageModel *eventMessageModel = [[modelClass alloc] init];
+    if (![messageBody isKindOfClass:[NSDictionary class]]) {
+        return eventMessageModel;
+    }
+    NSDictionary *bodyDic = (NSDictionary *)messageBody;
+    eventMessageModel.name = bodyDic[@"name"];
+    eventMessageModel.x = bodyDic[@"x"];
+    eventMessageModel.y = bodyDic[@"y"];
+    eventMessageModel.category = bodyDic[@"category"];
+    eventMessageModel.offset = bodyDic[@"offset"];
+    id indexObj = bodyDic[@"index"];
+    if ([indexObj respondsToSelector:@selector(unsignedIntegerValue)]) {
+        eventMessageModel.index = [indexObj unsignedIntegerValue];
+    }
     return eventMessageModel;
 }
 
+
+- (NSString *)jsStringLiteralWithString:(NSString *)string {
+    NSString *safeString = string ?: @"";
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@[safeString]
+                                                   options:kNilOptions
+                                                     error:nil];
+    if (!data) {
+        return @"\"\"";
+    }
+    NSString *jsonArrayString = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (jsonArrayString.length < 2) {
+        return @"\"\"";
+    }
+    NSString *literal = [jsonArrayString substringWithRange:NSMakeRange(1, jsonArrayString.length - 2)];
+    literal = [literal stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
+    literal = [literal stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
+    return literal;
+}
 
 - (void)safeEvaluateJavaScriptString:(NSString *)functionNameStr {
     if (!_optionJson) {
@@ -756,7 +805,14 @@ WKScriptMessageHandler
 }
 
 - (void)dealloc {
+    [self.configuration.userContentController removeScriptMessageHandlerForName:kUserContentMessageNameClick];
+    [self.configuration.userContentController removeScriptMessageHandlerForName:kUserContentMessageNameMouseOver];
+    [self.configuration.userContentController removeScriptMessageHandlerForName:kUserContentMessageNameCustomEvent];
     [self.configuration.userContentController removeAllUserScripts];
+    if (_orientationObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_orientationObserver];
+        _orientationObserver = nil;
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     AADetailLog("👻👻👻 AAChartView instance %p has been destroyed!", self);
 }
