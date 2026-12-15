@@ -41,8 +41,25 @@
 - (void)aa_markLoadedForTesting;
 @end
 
+@interface AATestEmptyDelegate : NSObject <AAChartViewEventDelegate>
+@end
+
+@implementation AATestEmptyDelegate
+@end
+
+@interface AATestFakeScriptMessage : WKScriptMessage
+@property (nonatomic, copy) NSString *fakeName;
+@property (nonatomic, strong) id fakeBody;
+@end
+
+@implementation AATestFakeScriptMessage
+- (NSString *)name { return self.fakeName; }
+- (id)body { return self.fakeBody; }
+@end
+
 @interface AAChartView (TestingPrivate)
 - (void)drawChart;
+- (void)userContentController:(WKUserContentController *)userContentController didReceiveScriptMessage:(WKScriptMessage *)message;
 @end
 
 @implementation AATestCapturingChartView
@@ -262,6 +279,75 @@
     [context evaluateScript:chartView.capturedJavaScripts.firstObject];
     XCTAssertNil(context.exception, @"eval JS threw exception: %@", context.exception);
     XCTAssertEqualObjects([context[@"globalThis_msg"] toString], @"Alice's chart");
+}
+
+- (void)testClickAndMouseOverMessagesReturnExactModelClassesAndGuardDelegate {
+    AATestCapturingChartView *chartView = [[AATestCapturingChartView alloc] initWithFrame:CGRectZero];
+    AATestEmptyDelegate *emptyDelegate = [[AATestEmptyDelegate alloc] init];
+    chartView.delegate = emptyDelegate;
+
+    __block AAClickEventMessageModel *capturedClick = nil;
+    __block AAMoveOverEventMessageModel *capturedMoveOver = nil;
+    chartView.clickEventBlock = ^(AAChartView *view, AAClickEventMessageModel *message) {
+        capturedClick = message;
+    };
+    chartView.moveOverEventBlock = ^(AAChartView *view, AAMoveOverEventMessageModel *message) {
+        capturedMoveOver = message;
+    };
+
+    AATestFakeScriptMessage *clickMsg = [[AATestFakeScriptMessage alloc] init];
+    clickMsg.fakeName = @"click";
+    clickMsg.fakeBody = @{@"name": @"Series A", @"x": @1, @"y": @20, @"index": @3};
+    [chartView userContentController:chartView.configuration.userContentController didReceiveScriptMessage:clickMsg];
+
+    XCTAssertTrue([capturedClick isKindOfClass:[AAClickEventMessageModel class]]);
+    XCTAssertEqualObjects(capturedClick.name, @"Series A");
+    XCTAssertEqual(capturedClick.index, 3);
+
+    AATestFakeScriptMessage *moveMsg = [[AATestFakeScriptMessage alloc] init];
+    moveMsg.fakeName = @"mouseover";
+    moveMsg.fakeBody = @{@"name": @"Series B", @"index": @5};
+    [chartView userContentController:chartView.configuration.userContentController didReceiveScriptMessage:moveMsg];
+
+    XCTAssertTrue([capturedMoveOver isKindOfClass:[AAMoveOverEventMessageModel class]]);
+    XCTAssertEqual(capturedMoveOver.index, 5);
+
+    // Clear blocks and send non-dictionary body: delegate does not implement methods, must not crash
+    chartView.clickEventBlock = nil;
+    chartView.moveOverEventBlock = nil;
+    clickMsg.fakeBody = @"invalid_body";
+    XCTAssertNoThrow([chartView userContentController:chartView.configuration.userContentController didReceiveScriptMessage:clickMsg]);
+    XCTAssertNoThrow([chartView userContentController:chartView.configuration.userContentController didReceiveScriptMessage:moveMsg]);
+}
+
+- (void)testHTMLFunctionDetectionDoesNotEvalPlainTextContainingFunctionWord {
+    NSString *htmlPath = [[NSBundle bundleForClass:[AAChartView class]] pathForResource:@"AAChartView"
+                                                                                ofType:@"html"
+                                                                           inDirectory:@"AAJSFiles.bundle"];
+    if (!htmlPath) {
+        NSBundle *podBundle = [NSBundle bundleWithPath:[[[NSBundle bundleForClass:[AAChartView class]] resourcePath] stringByAppendingPathComponent:@"AAChartKit.bundle"]];
+        htmlPath = [podBundle pathForResource:@"AAChartView" ofType:@"html" inDirectory:@"AAJSFiles.bundle"];
+    }
+    XCTAssertNotNil(htmlPath);
+    NSString *html = [NSString stringWithContentsOfFile:htmlPath encoding:NSUTF8StringEncoding error:nil];
+
+    // Extract script block from AAChartView.html and test isJSFunctionString / normalizeCSSSize directly
+    NSRange startRange = [html rangeOfString:@"<script>"];
+    NSRange endRange = [html rangeOfString:@"</script>" options:NSBackwardsSearch];
+    XCTAssertNotEqual(startRange.location, NSNotFound);
+    XCTAssertNotEqual(endRange.location, NSNotFound);
+    NSString *script = [html substringWithRange:NSMakeRange(NSMaxRange(startRange), endRange.location - NSMaxRange(startRange))];
+
+    JSContext *context = [[JSContext alloc] init];
+    [context evaluateScript:script];
+    XCTAssertNil(context.exception, @"HTML script threw exception: %@", context.exception);
+
+    XCTAssertFalse([[context[@"isJSFunctionString"] callWithArguments:@[@"Linear function"]] toBool]);
+    XCTAssertFalse([[context[@"isJSFunctionString"] callWithArguments:@[@"This function_name is text"]] toBool]);
+    XCTAssertTrue([[context[@"isJSFunctionString"] callWithArguments:@[@"(function () { return 1; })"]] toBool]);
+    XCTAssertTrue([[context[@"isJSFunctionString"] callWithArguments:@[@"(x) => x + 1"]] toBool]);
+    XCTAssertEqualObjects([[context[@"normalizeCSSSize"] callWithArguments:@[@320]] toString], @"320px");
+    XCTAssertEqualObjects([[context[@"normalizeCSSSize"] callWithArguments:@[@"100%"]] toString], @"100%");
 }
 
 @end

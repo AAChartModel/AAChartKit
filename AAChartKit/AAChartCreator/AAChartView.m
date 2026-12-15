@@ -100,6 +100,7 @@ WKScriptMessageHandler
 }
 
 @property (nonatomic, strong) AAWeakProxy *weakProxy;
+@property (nonatomic, strong) id<NSObject> orientationObserver;
 
 @end
 
@@ -364,11 +365,15 @@ WKScriptMessageHandler
 
 
 - (void)aa_adaptiveScreenRotationWithAnimation:(AAAnimation *)animation {
+    if (self.orientationObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self.orientationObserver];
+        self.orientationObserver = nil;
+    }
     __weak __typeof__(self) weakSelf = self;
-    [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
-                                                      object:nil
-                                                       queue:nil
-                                                  usingBlock:^(NSNotification * _Nonnull note) {
+    self.orientationObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
+                                                                                 object:nil
+                                                                                  queue:nil
+                                                                             usingBlock:^(NSNotification * _Nonnull note) {
         //Delay execution by 0.01 seconds to prevent incorrect screen width and height obtained when the screen is rotated
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.01 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [weakSelf handleDeviceOrientationChangeEventWithAnimation:animation];
@@ -570,39 +575,54 @@ WKScriptMessageHandler
 - (void)userContentController:(WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message {
     if ([message.name isEqualToString:kUserContentMessageNameClick]) {
-        AAClickEventMessageModel *eventMessageModel = (id)[self eventMessageModelWithMessageBody:message.body];
-       if (self.clickEventBlock) {
-           self.clickEventBlock(self, eventMessageModel);
-           return;
-       }
-       
-       [self.delegate aaChartView:self clickEventWithMessage:eventMessageModel];
-   } else if ([message.name isEqualToString:kUserContentMessageNameMouseOver]) {
-        AAMoveOverEventMessageModel *eventMessageModel = (id)[self eventMessageModelWithMessageBody:message.body];
+        AAClickEventMessageModel *eventMessageModel = [self eventMessageModelWithClass:[AAClickEventMessageModel class]
+                                                                           messageBody:message.body];
+        if (self.clickEventBlock) {
+            self.clickEventBlock(self, eventMessageModel);
+            return;
+        }
+        
+        if ([self.delegate respondsToSelector:@selector(aaChartView:clickEventWithMessage:)]) {
+            [self.delegate aaChartView:self clickEventWithMessage:eventMessageModel];
+        }
+    } else if ([message.name isEqualToString:kUserContentMessageNameMouseOver]) {
+        AAMoveOverEventMessageModel *eventMessageModel = [self eventMessageModelWithClass:[AAMoveOverEventMessageModel class]
+                                                                              messageBody:message.body];
         if (self.moveOverEventBlock) {
             self.moveOverEventBlock(self, eventMessageModel);
             return;
         }
         
-        [self.delegate aaChartView:self moveOverEventWithMessage:eventMessageModel];
+        if ([self.delegate respondsToSelector:@selector(aaChartView:moveOverEventWithMessage:)]) {
+            [self.delegate aaChartView:self moveOverEventWithMessage:eventMessageModel];
+        }
     } else if ([message.name isEqualToString:kUserContentMessageNameCustomEvent]) {
         if (self.didReceiveScriptMessageBlock) {
             self.didReceiveScriptMessageBlock(self, message);
             return;
         }
         
-        [self.delegate aaChartView:self didReceiveScriptMessage:message];
+        if ([self.delegate respondsToSelector:@selector(aaChartView:didReceiveScriptMessage:)]) {
+            [self.delegate aaChartView:self didReceiveScriptMessage:message];
+        }
     }
 }
 
-- (AAEventMessageModel *)eventMessageModelWithMessageBody:(id)messageBody {
-    AAMoveOverEventMessageModel *eventMessageModel = AAMoveOverEventMessageModel.new;
-    eventMessageModel.name = messageBody[@"name"];
-    eventMessageModel.x = messageBody[@"x"];
-    eventMessageModel.y = messageBody[@"y"];
-    eventMessageModel.category = messageBody[@"category"];
-    eventMessageModel.offset = messageBody[@"offset"];
-    eventMessageModel.index = [messageBody[@"index"] unsignedIntegerValue];
+- (__kindof AAEventMessageModel *)eventMessageModelWithClass:(Class)modelClass messageBody:(id)messageBody {
+    AAEventMessageModel *eventMessageModel = [[modelClass alloc] init];
+    if (![messageBody isKindOfClass:[NSDictionary class]]) {
+        return eventMessageModel;
+    }
+    NSDictionary *bodyDic = (NSDictionary *)messageBody;
+    eventMessageModel.name = bodyDic[@"name"];
+    eventMessageModel.x = bodyDic[@"x"];
+    eventMessageModel.y = bodyDic[@"y"];
+    eventMessageModel.category = bodyDic[@"category"];
+    eventMessageModel.offset = bodyDic[@"offset"];
+    id indexObj = bodyDic[@"index"];
+    if ([indexObj respondsToSelector:@selector(unsignedIntegerValue)]) {
+        eventMessageModel.index = [indexObj unsignedIntegerValue];
+    }
     return eventMessageModel;
 }
 
@@ -785,7 +805,14 @@ WKScriptMessageHandler
 }
 
 - (void)dealloc {
+    [self.configuration.userContentController removeScriptMessageHandlerForName:kUserContentMessageNameClick];
+    [self.configuration.userContentController removeScriptMessageHandlerForName:kUserContentMessageNameMouseOver];
+    [self.configuration.userContentController removeScriptMessageHandlerForName:kUserContentMessageNameCustomEvent];
     [self.configuration.userContentController removeAllUserScripts];
+    if (_orientationObserver) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_orientationObserver];
+        _orientationObserver = nil;
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     AADetailLog("👻👻👻 AAChartView instance %p has been destroyed!", self);
 }
